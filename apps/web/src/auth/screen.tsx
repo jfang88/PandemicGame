@@ -28,7 +28,16 @@ export function AuthScreen({ auth }: { auth: AuthAdapter }) {
     }
   }, [room?.kind, room?.id]);
   useEffect(() => {
-    if (session && location.pathname === '/login' && returnPath) location.replace(returnPath);
+    if (!session || location.pathname !== '/login' || !returnPath) return;
+    // Check at the redirect itself: follow only a same-origin room or join path.
+    let target: URL;
+    try {
+      target = new URL(returnPath, location.origin);
+    } catch {
+      return;
+    }
+    if (target.origin !== location.origin || !roomPath(target.pathname)) return;
+    location.replace(target.pathname + target.search + target.hash);
   }, [session, returnPath]);
   useEffect(() => {
     if (!invite) return;
