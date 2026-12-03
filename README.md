@@ -10,7 +10,7 @@ The [release guide](docs/RELEASE.md) lists the tested commit, the owner prerequi
 
 1. [Agent working agreement](AGENTS.md) and [start guide](docs/START_HERE.md).
 2. [Product scope](docs/PRODUCT.md) and [explicit MVP rules](docs/RULES.md).
-3. [Architecture](docs/ARCHITECTURE.md), [state model](docs/DATA_MODEL.md), and [network protocol](docs/PROTOCOL.md).
+3. [Architecture](docs/ARCHITECTURE.md), [state model](docs/DATA_MODEL.md), and [network protocol](docs/PROTOCOL.md) with its [OpenAPI spec](docs/openapi.yaml).
 4. [Tasks](TASKS.md), [test scenarios](docs/ACCEPTANCE.md), and [test strategy](docs/TESTING.md).
 5. [Cloudflare setup/deployment](docs/CLOUDFLARE.md), [login setup](docs/AUTH.md), and [operations/costs](docs/OPERATIONS.md).
 

@@ -1,0 +1,945 @@
+openapi: 3.1.0
+info:
+  title: PandemicGame room API
+  version: 1.0.0
+  x-protocol-version: 1
+  x-max-json-body-bytes: 16384
+  description: |
+    Machine-readable form of [PROTOCOL.md](PROTOCOL.md). PROTOCOL.md remains the authority on wire behavior.
+    Keep this file in step with it and with the code. `tests/integration/openapi.test.ts` fails when
+    routes, error codes, limits, command or event types, or response shapes drift from this file.
+
+    Every authenticated route takes a Firebase ID token as `Authorization: Bearer <token>`. The Worker verifies
+    it against the configured Firebase project and uses the token's `sub` as an opaque user ID. Responses are
+    JSON with `Cache-Control: no-store`. JSON request bodies need `Content-Type: application/json` and at most
+    16 KiB. Requests to an undocumented `/api` path or method return `404` with code `ROOM_NOT_FOUND` and the
+    message `Route not found.`. Other paths serve the single-page app.
+
+    The loopback test entry (`apps/worker/src/local-test.ts`) accepts an `x-pandemic-test-uid` header and a
+    `/__test/` fixture route instead of Firebase tokens. It is never deployed and is not part of this API.
+servers:
+  - url: https://pandemicgame-preview.{subdomain}.workers.dev
+    description: Preview Worker
+    variables:
+      subdomain:
+        default: example
+  - url: https://pandemicgame-production.{subdomain}.workers.dev
+    description: Production Worker
+    variables:
+      subdomain:
+        default: example
+  - url: http://127.0.0.1:8787
+    description: Local development Worker
+tags:
+  - name: health
+  - name: rooms
+    description: Private rooms, invites and membership.
+  - name: gameplay
+    description: Lobby and game commands, snapshots and history.
+  - name: realtime
+    description: Socket tickets and the WebSocket snapshot stream.
+x-error-statuses:
+  BAD_REQUEST: 400
+  PROTOCOL_UNSUPPORTED: 400
+  UNAUTHENTICATED: 401
+  TOKEN_EXPIRED: 401
+  INVALID_TICKET: 401
+  NOT_MEMBER: 403
+  NOT_OWNER: 403
+  INVALID_INVITE: 403
+  ROOM_NOT_FOUND: 404
+  ROOM_EXPIRED: 410
+  STALE_VERSION: 409
+  COMMAND_ID_REUSED: 409
+  ROOM_FULL: 409
+  ROOM_STARTED: 409
+  ROLE_TAKEN: 409
+  NOT_READY: 409
+  ROOM_CONFLICT: 409
+  ILLEGAL_ACTION: 422
+  WRONG_TURN: 422
+  WRONG_PHASE: 422
+  GAME_FINISHED: 422
+  RATE_LIMITED: 429
+  INTERNAL_ERROR: 500
+  TEMPORARILY_UNAVAILABLE: 503
+  ROOM_INCOMPATIBLE: 503
+paths:
+  /api/health:
+    get:
+      operationId: getHealth
+      tags: [health]
+      summary: Report the build and protocol version
+      security: []
+      responses:
+        '200':
+          description: The Worker is up.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Health' }
+  /api/rooms:
+    post:
+      operationId: createRoom
+      tags: [rooms]
+      summary: Create a private room
+      description: |
+        Creates a lobby owned by the caller. Generate the room ID once per create attempt. A retry by the same owner
+        returns the current version; a different caller gets `ROOM_CONFLICT`. Charged to the per-IP edge limit and
+        to the caller's hourly create budget.
+      security: [{ firebaseIdToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateRoomRequest' }
+      responses:
+        '200':
+          description: Room created, or an exact retry by its owner.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CreateRoomResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '410': { $ref: '#/components/responses/Gone' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /api/rooms/{roomId}:
+    get:
+      operationId: getRoom
+      tags: [gameplay]
+      summary: Read the room snapshot
+      description: Members only. Charged to the per-IP edge limit.
+      security: [{ firebaseIdToken: [] }]
+      parameters:
+        - $ref: '#/components/parameters/RoomId'
+      responses:
+        '200':
+          description: The current public snapshot.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RoomSnapshot' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '410': { $ref: '#/components/responses/Gone' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /api/rooms/{roomId}/events:
+    get:
+      operationId: listRoomEvents
+      tags: [gameplay]
+      summary: Page through the room's public events
+      description: |
+        Members only. Returns public events after the cursor, oldest first, at most 100 per page. Send both cursor
+        parameters or neither; without them the page starts at the first event. Any other parameter is a
+        `BAD_REQUEST`. Charged to the per-IP edge limit.
+      security: [{ firebaseIdToken: [] }]
+      parameters:
+        - $ref: '#/components/parameters/RoomId'
+        - name: afterRevision
+          in: query
+          required: false
+          description: Revision of the last event already read. Canonical decimal, no sign or leading zeros.
+          schema: { type: integer, minimum: 0, maximum: 9007199254740991 }
+        - name: afterIndex
+          in: query
+          required: false
+          description: Index of the last event already read within its revision.
+          schema: { type: integer, minimum: 0, maximum: 9007199254740991 }
+      responses:
+        '200':
+          description: One page of events.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EventPage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '410': { $ref: '#/components/responses/Gone' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /api/rooms/{roomId}/invite:
+    post:
+      operationId: rotateInvite
+      tags: [rooms]
+      summary: Rotate the invite secret
+      description: |
+        Owner only, in the lobby. Invalidates the previous invite. An exact retry with the same command ID returns
+        the same secret. Charged to the room's command bucket.
+      security: [{ firebaseIdToken: [] }]
+      parameters:
+        - $ref: '#/components/parameters/RoomId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RotateInviteRequest' }
+      responses:
+        '200':
+          description: Invite rotated. Treat the secret like a credential.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/InviteAcceptance' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '410': { $ref: '#/components/responses/Gone' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /api/rooms/{roomId}/join:
+    post:
+      operationId: joinRoom
+      tags: [rooms]
+      summary: Join a lobby with an invite
+      description: |
+        Admits the caller to the lowest vacant seat, up to four members. An existing member's exact retry returns the
+        original acceptance. Charged to the per-IP and per-user edge limits.
+      security: [{ firebaseIdToken: [] }]
+      parameters:
+        - $ref: '#/components/parameters/RoomId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/JoinRoomRequest' }
+      responses:
+        '200':
+          description: Joined, or an exact retry.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommandAcceptance' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '410': { $ref: '#/components/responses/Gone' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /api/rooms/{roomId}/commands:
+    post:
+      operationId: submitCommand
+      tags: [gameplay]
+      summary: Submit a lobby or game command
+      description: |
+        Members only. `expectedVersion` must equal the room's current revision. Retry a timed-out or failed command
+        with the identical envelope and ID; never rebuild it against a newer revision. A successful `LEAVE_LOBBY`
+        returns a receipt without a snapshot. Charged to the room's command bucket.
+      security: [{ firebaseIdToken: [] }]
+      parameters:
+        - $ref: '#/components/parameters/RoomId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CommandEnvelope' }
+      responses:
+        '200':
+          description: Accepted, or an exact retry of an accepted command.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/CommandAcceptance'
+                  - $ref: '#/components/schemas/CommandReceipt'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '410': { $ref: '#/components/responses/Gone' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /api/rooms/{roomId}/ws-ticket:
+    post:
+      operationId: issueSocketTicket
+      tags: [realtime]
+      summary: Issue a one-use socket ticket
+      description: |
+        Members only. Send an empty body and an `Origin` listed in the Worker's `APP_ORIGINS`. The ticket is bound
+        to that origin and expires after 60 seconds or at the token's expiry, whichever is sooner. Charged to the
+        per-IP edge limit and the room's ticket bucket.
+      security: [{ firebaseIdToken: [] }]
+      parameters:
+        - $ref: '#/components/parameters/RoomId'
+        - $ref: '#/components/parameters/Origin'
+      responses:
+        '200':
+          description: Ticket issued.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SocketTicket' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '410': { $ref: '#/components/responses/Gone' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /api/rooms/{roomId}/ws:
+    get:
+      operationId: openRoomSocket
+      tags: [realtime]
+      summary: Open the room's WebSocket
+      description: |
+        A WebSocket upgrade authorized by a ticket, not a bearer token. The ticket is consumed on use and must come
+        from the same `Origin`. The server first sends a snapshot frame, then a new snapshot after every accepted
+        change, and `session_expired` when the token behind the ticket expires. Frames are described by
+        `SocketFrame`. Clients send no gameplay frames; any client frame closes the socket.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/RoomId'
+        - $ref: '#/components/parameters/Origin'
+        - name: ticket
+          in: query
+          required: true
+          schema: { type: string, pattern: '^[0-9a-f]{64}$' }
+        - name: Upgrade
+          in: header
+          required: true
+          schema: { type: string, const: websocket }
+      responses:
+        '101':
+          description: Switched to a WebSocket. Every server frame is a JSON `SocketFrame`.
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+components:
+  securitySchemes:
+    firebaseIdToken:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Firebase Authentication ID token from the Web SDK, verified against the configured project.
+  parameters:
+    RoomId:
+      name: roomId
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/Uuid' }
+    Origin:
+      name: Origin
+      in: header
+      required: true
+      description: Exact browser origin listed in the Worker's `APP_ORIGINS`.
+      schema: { type: string }
+  headers:
+    RetryAfter:
+      description: Seconds to wait before retrying.
+      schema: { type: integer, minimum: 1 }
+  responses:
+    BadRequest:
+      description: Malformed request, invalid room ID or cursor, or an unsupported protocol version.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unauthorized:
+      description: Missing, invalid or expired token, or a socket ticket that was rejected.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Forbidden:
+      description: Not a member, not the owner, or an invalid invite.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    NotFound:
+      description: No room with this ID.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Conflict:
+      description: Stale version, reused command ID, or a lobby conflict. `STALE_VERSION` includes `currentVersion`.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Gone:
+      description: The room expired.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unprocessable:
+      description: The game rules reject the command.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    RateLimited:
+      description: A rate limit applied.
+      headers:
+        Retry-After: { $ref: '#/components/headers/RetryAfter' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    InternalError:
+      description: The request failed. A command may be retried with the same envelope.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unavailable:
+      description: Protection is temporarily unavailable, or the room needs a newer compatible build.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+  schemas:
+    Uuid:
+      type: string
+      pattern: '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$'
+      description: Requests accept either case; responses use lowercase.
+    UserId:
+      type: string
+      minLength: 1
+      maxLength: 128
+      description: Opaque Firebase UID, case-sensitive. Not a UUID.
+    Revision:
+      type: integer
+      minimum: 0
+    LocationId:
+      type: string
+      pattern: '^[A-F]0[1-8]$'
+    LocationCardId:
+      type: string
+      pattern: '^p:[A-F]0[1-8]$'
+    InfectionCardId:
+      type: string
+      pattern: '^i:[A-F]0[1-8]$'
+    EpidemicCardId:
+      type: string
+      pattern: '^e:[1-4]$'
+    CardList:
+      type: array
+      minItems: 1
+      maxItems: 48
+      items: { $ref: '#/components/schemas/LocationCardId' }
+    Color:
+      type: string
+      enum: [blue, yellow, red, black]
+    Role:
+      type: string
+      enum: [medic, scientist, builder, courier]
+    Phase:
+      type: string
+      enum: [ACTIONS, DRAW, DISCARD_REQUIRED, INFECTION, WON, LOST]
+    Lifecycle:
+      type: string
+      enum: [LOBBY, RUNNING, WON, LOST, EXPIRED]
+    ErrorCode:
+      type: string
+      enum: [BAD_REQUEST, PROTOCOL_UNSUPPORTED, UNAUTHENTICATED, TOKEN_EXPIRED, INVALID_TICKET, NOT_MEMBER, NOT_OWNER,
+        INVALID_INVITE, ROOM_NOT_FOUND, ROOM_EXPIRED, STALE_VERSION, COMMAND_ID_REUSED, ROOM_FULL, ROOM_STARTED,
+        ROLE_TAKEN, NOT_READY, ROOM_CONFLICT, ILLEGAL_ACTION, WRONG_TURN, WRONG_PHASE, GAME_FINISHED, RATE_LIMITED,
+        INTERNAL_ERROR, TEMPORARILY_UNAVAILABLE, ROOM_INCOMPATIBLE]
+      description: The HTTP status for each code is listed in `x-error-statuses`.
+    Error:
+      type: object
+      required: [error]
+      additionalProperties: false
+      properties:
+        error:
+          type: object
+          required: [code, message, retryable]
+          additionalProperties: false
+          properties:
+            code: { $ref: '#/components/schemas/ErrorCode' }
+            message: { type: string, minLength: 1 }
+            retryable: { type: boolean }
+        currentVersion: { $ref: '#/components/schemas/Revision' }
+    Health:
+      type: object
+      required: [ok, buildSha, protocolVersion]
+      additionalProperties: false
+      properties:
+        ok: { const: true }
+        buildSha: { type: string, minLength: 1, description: 'Deployed commit SHA, or `local`.' }
+        protocolVersion: { const: 1 }
+    CreateRoomRequest:
+      type: object
+      required: [roomId]
+      additionalProperties: false
+      properties:
+        roomId: { $ref: '#/components/schemas/Uuid' }
+    CreateRoomResponse:
+      type: object
+      required: [protocolVersion, roomId, version]
+      additionalProperties: false
+      properties:
+        protocolVersion: { const: 1 }
+        roomId: { $ref: '#/components/schemas/Uuid' }
+        version: { $ref: '#/components/schemas/Revision' }
+    RotateInviteRequest:
+      type: object
+      required: [commandId, expectedVersion]
+      additionalProperties: false
+      properties:
+        commandId: { $ref: '#/components/schemas/Uuid' }
+        expectedVersion: { $ref: '#/components/schemas/Revision' }
+    JoinRoomRequest:
+      type: object
+      required: [commandId, inviteSecret]
+      additionalProperties: false
+      properties:
+        commandId: { $ref: '#/components/schemas/Uuid' }
+        inviteSecret: { type: string, pattern: '^[A-Za-z0-9_-]{1,128}$' }
+    CommandReceipt:
+      type: object
+      required: [protocolVersion, commandId, acceptedVersion, duplicate]
+      additionalProperties: false
+      properties:
+        protocolVersion: { const: 1 }
+        commandId: { $ref: '#/components/schemas/Uuid' }
+        acceptedVersion: { $ref: '#/components/schemas/Revision' }
+        duplicate: { type: boolean, description: True when this is an exact retry of an accepted command. }
+    CommandAcceptance:
+      type: object
+      required: [protocolVersion, commandId, acceptedVersion, duplicate, snapshot]
+      additionalProperties: false
+      properties:
+        protocolVersion: { const: 1 }
+        commandId: { $ref: '#/components/schemas/Uuid' }
+        acceptedVersion: { $ref: '#/components/schemas/Revision' }
+        duplicate: { type: boolean }
+        snapshot: { $ref: '#/components/schemas/RoomSnapshot' }
+    InviteAcceptance:
+      type: object
+      required: [protocolVersion, commandId, acceptedVersion, duplicate, inviteSecret]
+      additionalProperties: false
+      properties:
+        protocolVersion: { const: 1 }
+        commandId: { $ref: '#/components/schemas/Uuid' }
+        acceptedVersion: { $ref: '#/components/schemas/Revision' }
+        duplicate: { type: boolean }
+        inviteSecret: { type: string, pattern: '^[0-9a-f]{32}$' }
+    SocketTicket:
+      type: object
+      required: [ticket, expiresAt]
+      additionalProperties: false
+      properties:
+        ticket: { type: string, pattern: '^[0-9a-f]{64}$' }
+        expiresAt: { type: string, format: date-time }
+    EmptyPayload:
+      type: object
+      additionalProperties: false
+      maxProperties: 0
+    CommandEnvelope:
+      description: |
+        `{protocolVersion, commandId, expectedVersion, type, payload}`. Lobby commands are `SELECT_ROLE`, `SET_READY`,
+        `LEAVE_LOBBY` and `START_GAME`; the rest are game actions.
+      oneOf:
+        - type: object
+          required: [protocolVersion, commandId, expectedVersion, type, payload]
+          additionalProperties: false
+          properties:
+            protocolVersion: { const: 1 }
+            commandId: { $ref: '#/components/schemas/Uuid' }
+            expectedVersion: { $ref: '#/components/schemas/Revision' }
+            type: { type: string, enum: [LEAVE_LOBBY, START_GAME, BUILD_CENTER, PASS] }
+            payload: { $ref: '#/components/schemas/EmptyPayload' }
+        - type: object
+          required: [protocolVersion, commandId, expectedVersion, type, payload]
+          additionalProperties: false
+          properties:
+            protocolVersion: { const: 1 }
+            commandId: { $ref: '#/components/schemas/Uuid' }
+            expectedVersion: { $ref: '#/components/schemas/Revision' }
+            type: { const: SELECT_ROLE }
+            payload:
+              type: object
+              required: [role]
+              additionalProperties: false
+              properties:
+                role: { $ref: '#/components/schemas/Role' }
+        - type: object
+          required: [protocolVersion, commandId, expectedVersion, type, payload]
+          additionalProperties: false
+          properties:
+            protocolVersion: { const: 1 }
+            commandId: { $ref: '#/components/schemas/Uuid' }
+            expectedVersion: { $ref: '#/components/schemas/Revision' }
+            type: { const: SET_READY }
+            payload:
+              type: object
+              required: [ready]
+              additionalProperties: false
+              properties:
+                ready: { type: boolean }
+        - type: object
+          required: [protocolVersion, commandId, expectedVersion, type, payload]
+          additionalProperties: false
+          properties:
+            protocolVersion: { const: 1 }
+            commandId: { $ref: '#/components/schemas/Uuid' }
+            expectedVersion: { $ref: '#/components/schemas/Revision' }
+            type: { type: string, enum: [MOVE, DIRECT_FLIGHT, CHARTER_FLIGHT, SHUTTLE] }
+            payload:
+              type: object
+              required: [destination]
+              additionalProperties: false
+              properties:
+                destination: { $ref: '#/components/schemas/LocationId' }
+        - type: object
+          required: [protocolVersion, commandId, expectedVersion, type, payload]
+          additionalProperties: false
+          properties:
+            protocolVersion: { const: 1 }
+            commandId: { $ref: '#/components/schemas/Uuid' }
+            expectedVersion: { $ref: '#/components/schemas/Revision' }
+            type: { const: TREAT }
+            payload:
+              type: object
+              required: [color]
+              additionalProperties: false
+              properties:
+                color: { $ref: '#/components/schemas/Color' }
+        - type: object
+          required: [protocolVersion, commandId, expectedVersion, type, payload]
+          additionalProperties: false
+          properties:
+            protocolVersion: { const: 1 }
+            commandId: { $ref: '#/components/schemas/Uuid' }
+            expectedVersion: { $ref: '#/components/schemas/Revision' }
+            type: { const: GIVE_CARD }
+            payload:
+              type: object
+              required: [recipientUserId, cardId]
+              additionalProperties: false
+              properties:
+                recipientUserId: { $ref: '#/components/schemas/UserId' }
+                cardId: { $ref: '#/components/schemas/LocationCardId' }
+        - type: object
+          required: [protocolVersion, commandId, expectedVersion, type, payload]
+          additionalProperties: false
+          properties:
+            protocolVersion: { const: 1 }
+            commandId: { $ref: '#/components/schemas/Uuid' }
+            expectedVersion: { $ref: '#/components/schemas/Revision' }
+            type: { const: DISCOVER_CURE }
+            payload:
+              type: object
+              required: [color, cardIds]
+              additionalProperties: false
+              properties:
+                color: { $ref: '#/components/schemas/Color' }
+                cardIds: { $ref: '#/components/schemas/CardList' }
+        - type: object
+          required: [protocolVersion, commandId, expectedVersion, type, payload]
+          additionalProperties: false
+          properties:
+            protocolVersion: { const: 1 }
+            commandId: { $ref: '#/components/schemas/Uuid' }
+            expectedVersion: { $ref: '#/components/schemas/Revision' }
+            type: { const: DISCARD }
+            payload:
+              type: object
+              required: [cardIds]
+              additionalProperties: false
+              properties:
+                cardIds: { $ref: '#/components/schemas/CardList' }
+    Member:
+      type: object
+      required: [userId, seat, displayName, role, ready]
+      additionalProperties: false
+      properties:
+        userId: { $ref: '#/components/schemas/UserId' }
+        seat: { type: integer, minimum: 0, maximum: 3 }
+        displayName: { type: string, minLength: 1, maxLength: 64 }
+        role:
+          oneOf:
+            - $ref: '#/components/schemas/Role'
+            - type: 'null'
+        ready: { type: boolean }
+    RoomEventData:
+      description: A public semantic event. Lobby events come from membership commands; the rest from the game engine.
+      oneOf:
+        - type: object
+          required: [type, userId]
+          additionalProperties: false
+          properties:
+            type: { type: string, enum: [ACTION_PASSED, MEMBER_JOINED, MEMBER_LEFT, GAME_STARTED, INVITE_ROTATED] }
+            userId: { $ref: '#/components/schemas/UserId' }
+        - type: object
+          required: [type, userId, role]
+          additionalProperties: false
+          properties:
+            type: { const: ROLE_SELECTED }
+            userId: { $ref: '#/components/schemas/UserId' }
+            role: { $ref: '#/components/schemas/Role' }
+        - type: object
+          required: [type, userId, ready]
+          additionalProperties: false
+          properties:
+            type: { const: READY_CHANGED }
+            userId: { $ref: '#/components/schemas/UserId' }
+            ready: { type: boolean }
+        - type: object
+          required: [type, userId, cardId]
+          additionalProperties: false
+          properties:
+            type: { type: string, enum: [CARD_DISCARDED, PLAYER_CARD_DRAWN] }
+            userId: { $ref: '#/components/schemas/UserId' }
+            cardId: { $ref: '#/components/schemas/LocationCardId' }
+        - type: object
+          required: [type, userId, recipientUserId, cardId]
+          additionalProperties: false
+          properties:
+            type: { const: CARD_GIVEN }
+            userId: { $ref: '#/components/schemas/UserId' }
+            recipientUserId: { $ref: '#/components/schemas/UserId' }
+            cardId: { $ref: '#/components/schemas/LocationCardId' }
+        - type: object
+          required: [type, userId, color]
+          additionalProperties: false
+          properties:
+            type: { const: CURE_DISCOVERED }
+            userId: { $ref: '#/components/schemas/UserId' }
+            color: { $ref: '#/components/schemas/Color' }
+        - type: object
+          required: [type, userId, from, to, method]
+          additionalProperties: false
+          properties:
+            type: { const: PLAYER_MOVED }
+            userId: { $ref: '#/components/schemas/UserId' }
+            from: { $ref: '#/components/schemas/LocationId' }
+            to: { $ref: '#/components/schemas/LocationId' }
+            method: { type: string, enum: [MOVE, DIRECT_FLIGHT, CHARTER_FLIGHT, SHUTTLE] }
+        - type: object
+          required: [type, userId, locationId, color, count]
+          additionalProperties: false
+          properties:
+            type: { const: CUBES_TREATED }
+            userId: { $ref: '#/components/schemas/UserId' }
+            locationId: { $ref: '#/components/schemas/LocationId' }
+            color: { $ref: '#/components/schemas/Color' }
+            count: { type: integer, minimum: 1, maximum: 3 }
+        - type: object
+          required: [type, userId, locationId]
+          additionalProperties: false
+          properties:
+            type: { const: CENTER_BUILT }
+            userId: { $ref: '#/components/schemas/UserId' }
+            locationId: { $ref: '#/components/schemas/LocationId' }
+        - type: object
+          required: [type, userId, actionsRemaining]
+          additionalProperties: false
+          properties:
+            type: { const: ACTION_SPENT }
+            userId: { $ref: '#/components/schemas/UserId' }
+            actionsRemaining: { type: integer, minimum: 0, maximum: 4 }
+        - type: object
+          required: [type, cardId, rateIndex]
+          additionalProperties: false
+          properties:
+            type: { const: EPIDEMIC_DRAWN }
+            cardId: { $ref: '#/components/schemas/EpidemicCardId' }
+            rateIndex: { type: integer, minimum: 0 }
+        - type: object
+          required: [type, locationId, color]
+          additionalProperties: false
+          properties:
+            type: { type: string, enum: [CUBE_ADDED, OUTBREAK] }
+            locationId: { $ref: '#/components/schemas/LocationId' }
+            color: { $ref: '#/components/schemas/Color' }
+        - type: object
+          required: [type, userId, seat]
+          additionalProperties: false
+          properties:
+            type: { const: TURN_STARTED }
+            userId: { $ref: '#/components/schemas/UserId' }
+            seat: { type: integer, minimum: 0, maximum: 3 }
+        - type: object
+          required: [type, phase]
+          additionalProperties: false
+          properties:
+            type: { const: PHASE_CHANGED }
+            phase: { $ref: '#/components/schemas/Phase' }
+    RoomEvent:
+      type: object
+      required: [revision, eventIndex, timestamp, event]
+      additionalProperties: false
+      properties:
+        revision: { type: integer, minimum: 1 }
+        eventIndex: { type: integer, minimum: 0 }
+        timestamp: { type: string, format: date-time }
+        event: { $ref: '#/components/schemas/RoomEventData' }
+    ColorCounts:
+      type: object
+      required: [blue, yellow, red, black]
+      additionalProperties: false
+      properties:
+        blue: { type: integer, minimum: 0 }
+        yellow: { type: integer, minimum: 0 }
+        red: { type: integer, minimum: 0 }
+        black: { type: integer, minimum: 0 }
+    CuredColors:
+      type: object
+      required: [blue, yellow, red, black]
+      additionalProperties: false
+      properties:
+        blue: { type: boolean }
+        yellow: { type: boolean }
+        red: { type: boolean }
+        black: { type: boolean }
+    Outcome:
+      oneOf:
+        - type: object
+          required: [kind]
+          additionalProperties: false
+          properties:
+            kind: { const: won }
+        - type: object
+          required: [kind, reason]
+          additionalProperties: false
+          properties:
+            kind: { const: lost }
+            reason: { type: string, enum: [PLAYER_DECK_EMPTY, OUTBREAK_LIMIT] }
+        - type: object
+          required: [kind, reason, color, locationId]
+          additionalProperties: false
+          properties:
+            kind: { const: lost }
+            reason: { const: CUBE_SUPPLY_EXHAUSTED }
+            color: { $ref: '#/components/schemas/Color' }
+            locationId: { $ref: '#/components/schemas/LocationId' }
+    PlayerView:
+      type: object
+      required: [userId, seat, locationId, hand]
+      additionalProperties: false
+      properties:
+        userId: { $ref: '#/components/schemas/UserId' }
+        seat: { type: integer, minimum: 0, maximum: 3 }
+        locationId: { $ref: '#/components/schemas/LocationId' }
+        hand:
+          type: array
+          maxItems: 8
+          items: { $ref: '#/components/schemas/LocationCardId' }
+    GameView:
+      type: object
+      description: Public game state. Decks, random state and continuations stay on the server.
+      required: [phase, players, activeSeat, actionsRemaining, cubes, supply, centers, cured, pendingDiscardUserId,
+        playerDeckCount, infectionDeckCount, playerDiscard, infectionDiscard, resolvedEpidemics, rateIndex,
+        outbreakCount, outcome]
+      additionalProperties: false
+      properties:
+        phase: { $ref: '#/components/schemas/Phase' }
+        players:
+          type: array
+          minItems: 2
+          maxItems: 4
+          items: { $ref: '#/components/schemas/PlayerView' }
+        activeSeat: { type: integer, minimum: 0, maximum: 3 }
+        actionsRemaining: { type: integer, minimum: 0, maximum: 4 }
+        cubes:
+          type: object
+          description: Cubes at each of the 48 locations.
+          minProperties: 48
+          maxProperties: 48
+          propertyNames: { $ref: '#/components/schemas/LocationId' }
+          additionalProperties: { $ref: '#/components/schemas/ColorCounts' }
+        supply: { $ref: '#/components/schemas/ColorCounts' }
+        centers:
+          type: array
+          maxItems: 6
+          items: { $ref: '#/components/schemas/LocationId' }
+        cured: { $ref: '#/components/schemas/CuredColors' }
+        pendingDiscardUserId:
+          oneOf:
+            - $ref: '#/components/schemas/UserId'
+            - type: 'null'
+        playerDeckCount: { type: integer, minimum: 0 }
+        infectionDeckCount: { type: integer, minimum: 0 }
+        playerDiscard:
+          type: array
+          items: { $ref: '#/components/schemas/LocationCardId' }
+        infectionDiscard:
+          type: array
+          items: { $ref: '#/components/schemas/InfectionCardId' }
+        resolvedEpidemics:
+          type: array
+          maxItems: 4
+          items: { $ref: '#/components/schemas/EpidemicCardId' }
+        rateIndex: { type: integer, minimum: 0 }
+        outbreakCount: { type: integer, minimum: 0, maximum: 8 }
+        outcome:
+          oneOf:
+            - $ref: '#/components/schemas/Outcome'
+            - type: 'null'
+    RoomSnapshot:
+      type: object
+      description: The member-visible room state. All hands are visible to members; future decks and seeds are not.
+      required: [protocolVersion, schemaVersion, rulesVersion, boardVersion, roomId, revision, lifecycle, ownerUserId,
+        members, recentEvents, game]
+      additionalProperties: false
+      properties:
+        protocolVersion: { const: 1 }
+        schemaVersion: { const: 1 }
+        rulesVersion: { const: containment-v1 }
+        boardVersion: { const: grid48-v1 }
+        roomId: { $ref: '#/components/schemas/Uuid' }
+        revision: { $ref: '#/components/schemas/Revision' }
+        lifecycle: { $ref: '#/components/schemas/Lifecycle' }
+        ownerUserId: { $ref: '#/components/schemas/UserId' }
+        members:
+          type: array
+          minItems: 1
+          maxItems: 4
+          items: { $ref: '#/components/schemas/Member' }
+        recentEvents:
+          type: array
+          maxItems: 30
+          description: The latest events, oldest first. Page older ones with `listRoomEvents`.
+          items: { $ref: '#/components/schemas/RoomEvent' }
+        game:
+          oneOf:
+            - $ref: '#/components/schemas/GameView'
+            - type: 'null'
+    EventCursor:
+      type: object
+      required: [afterRevision, afterIndex]
+      additionalProperties: false
+      properties:
+        afterRevision: { type: integer, minimum: 0 }
+        afterIndex: { type: integer, minimum: 0 }
+    EventPage:
+      type: object
+      required: [protocolVersion, roomId, revision, events, next]
+      additionalProperties: false
+      properties:
+        protocolVersion: { const: 1 }
+        roomId: { $ref: '#/components/schemas/Uuid' }
+        revision: { $ref: '#/components/schemas/Revision' }
+        events:
+          type: array
+          maxItems: 100
+          items: { $ref: '#/components/schemas/RoomEvent' }
+        next:
+          description: Cursor for the following page, or null at the end.
+          oneOf:
+            - $ref: '#/components/schemas/EventCursor'
+            - type: 'null'
+    SocketFrame:
+      description: A server frame on the room WebSocket.
+      oneOf:
+        - type: object
+          required: [type, protocolVersion, revision, state]
+          additionalProperties: false
+          properties:
+            type: { const: snapshot }
+            protocolVersion: { const: 1 }
+            revision: { $ref: '#/components/schemas/Revision' }
+            state: { $ref: '#/components/schemas/RoomSnapshot' }
+        - type: object
+          required: [type]
+          additionalProperties: false
+          properties:
+            type: { const: session_expired }

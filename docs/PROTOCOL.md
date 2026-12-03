@@ -1,5 +1,7 @@
 # HTTP and realtime contract v1
 
+[openapi.yaml](openapi.yaml) is the machine-readable OpenAPI 3.1 form of this contract. Change both together; `tests/integration/openapi.test.ts` fails when the spec drifts from the code. See [the update prompt](../prompts/UPDATE_OPENAPI.md).
+
 All non-health API endpoints require `Authorization: Bearer <Firebase ID token>`, except the socket upgrade which requires a single-use room ticket. Enforce JSON Content-Type for JSON mutations and 16 KiB request-body limit. UTC timestamps are ISO strings; room/user/command IDs are opaque strings validated at the boundary. Reject unknown properties and unsupported enum values. No client-supplied userId is accepted as the acting identity.
 
 ## Routes
