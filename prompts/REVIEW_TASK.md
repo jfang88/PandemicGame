@@ -9,6 +9,8 @@ Prioritize incorrect rules, concurrency across await boundaries, partial
 commits, duplicate retries, hidden-state leakage, JWT verification,
 cross-room access, test bypass deployment, and hibernation recovery.
 Check that tests exercise real boundaries and include failing inputs.
+If the diff changes the HTTP or WebSocket API, check that docs/openapi.yaml
+and docs/PROTOCOL.md changed with it and that the drift test still passes.
 For rule tests, derive expected outcomes from RULES.md independently.
 
 Return concrete findings with file/line, triggering scenario, impact,

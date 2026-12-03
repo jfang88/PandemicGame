@@ -34,6 +34,8 @@ Read [docs/AGENT_ACCESS.md](docs/AGENT_ACCESS.md) before any provider or deploym
 
 T01 establishes root scripts: `npm run lint`, `npm run typecheck`, `npm run test:unit`, `npm run test:integration`, `npm run test:e2e`, `npm run build`, `npm run check:docs`. Until an applicable test suite exists, explicitly report it as not implemented; never add success-only stubs or silent no-test passes.
 
+API contract: a change to any `/api` route or method, request or response field, error code or status, limit, command or event type, or snapshot or socket frame shape must update [docs/openapi.yaml](docs/openapi.yaml) and [docs/PROTOCOL.md](docs/PROTOCOL.md) in the same PR. Follow [prompts/UPDATE_OPENAPI.md](prompts/UPDATE_OPENAPI.md). `npm run test:integration` and `npm run typecheck` fail when the spec drifts from the code; fix the spec, never loosen the test to pass.
+
 After each task: run relevant checks; include exact command outcomes, acceptance IDs, limitations and changed files in the PR; update TASKS.md and the task file to `in review` with evidence. Mark `done` only once merged and its gate is met. Reference the mirrored issue with `Closes #N` when implementing it. Keep tasks blocked by missing credentials open.
 
 Dependency versions must be chosen from current official documentation, pinned by package-lock.json, and installed with `npm ci` in CI. Verify Cloudflare test-runner compatibility; do not guess current package versions from these planning documents.

@@ -14,7 +14,8 @@ export type CommandEnvelope = (ActionCommand | LobbyCommand) & {
   readonly expectedVersion: number;
 };
 
-const ERROR_STATUS = {
+/** HTTP status for each error code. docs/openapi.yaml mirrors this table in `x-error-statuses`. */
+export const ERROR_STATUS = {
   BAD_REQUEST: 400, PROTOCOL_UNSUPPORTED: 400,
   UNAUTHENTICATED: 401, TOKEN_EXPIRED: 401, INVALID_TICKET: 401,
   NOT_MEMBER: 403, NOT_OWNER: 403, INVALID_INVITE: 403,

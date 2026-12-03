@@ -18,6 +18,8 @@ weaken tests, add deployable auth bypasses, or silently alter game rules.
 Add meaningful tests for this task's acceptance IDs and edge cases.
 Run relevant checks and report actual commands/results, not estimates.
 Update docs if behavior requires clarification without changing scope.
+If the change touches the HTTP or WebSocket API, update docs/openapi.yaml and
+docs/PROTOCOL.md in the same PR, following prompts/UPDATE_OPENAPI.md.
 After two failed repair attempts, use prompts/DEBUG_HANDOFF.md.
 
 Commit the complete scoped change, update TASKS.md to in review, and
